@@ -19,7 +19,23 @@ app = Flask(__name__)
 # and root-level .ply files). Override with the COLMAP_WORKSPACE environment
 # variable or the --workspace command-line argument.
 COLMAP_WORKSPACE = Path(os.environ.get('COLMAP_WORKSPACE', 'colmap_workspace'))
+
+# Optional: serve an animated PLY frame SEQUENCE (frame_*.ply) from a directory,
+# for remote data that a browser file-picker can't reach. Set via --sequence DIR.
+# When set, the viewer runs in sequence-playback mode instead of workspace mode.
+SEQUENCE_DIR = None
 # ============================================================
+
+
+def discover_sequence(seq_dir):
+    """Return a sorted list of PLY frame filenames in a sequence directory."""
+    seq_dir = Path(seq_dir)
+    for pattern in ('frame_*.ply', 'mesh_*.ply', '*.ply'):
+        files = sorted(seq_dir.glob(pattern),
+                       key=lambda p: (len(p.name), p.name))  # natural-ish order
+        if files:
+            return [f.name for f in files]
+    return []
 
 def detect_ply_type(filepath):
     """
@@ -537,7 +553,7 @@ HTML = """
             scene.background = new THREE.Color(0x0d0d0d);
 
             camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.001, 10000);
-            camera.position.set(5, 5, 5);
+            camera.position.set(5, 5, -5);
 
             renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
             renderer.setSize(window.innerWidth, window.innerHeight);
@@ -780,9 +796,12 @@ HTML = """
             distance *= 1.6;
             
             controls.target.copy(center);
-            camera.position.copy(center).add(new THREE.Vector3(distance * 0.5, distance * 0.5, distance));
+            // -Z offset places the camera in front of the subject (its front faces -Z
+            // in this data); +Y keeps the standard Y-up orientation.
+            camera.up.set(0, 1, 0);
+            camera.position.copy(center).add(new THREE.Vector3(distance * 0.5, distance * 0.5, -distance));
             controls.update();
-            
+
             // Adjust grid
             gridHelper.position.y = box.min.y - 0.01;
             const gridScale = Math.max(1, Math.ceil(maxDim / 10) * 10 / 20);
@@ -811,14 +830,18 @@ HTML = """
             const distance = maxDim * 2;
             
             controls.target.copy(center);
-            
+
+            // The data is Y-up, but the subject's FRONT faces -Z (a generic Three.js
+            // "front" preset at +Z lands behind the subject). So the front-facing
+            // presets sit on the -Z side; "up" stays +Y.
             switch(view) {
                 case 'top':
                     camera.position.set(center.x, center.y + distance, center.z);
-                    camera.up.set(0, 0, -1);
+                    camera.up.set(0, 0, 1);
                     break;
                 case 'front':
-                    camera.position.set(center.x, center.y, center.z + distance);
+                    // In front of the subject = on the -Z side, looking toward +Z.
+                    camera.position.set(center.x, center.y, center.z - distance);
                     camera.up.set(0, 1, 0);
                     break;
                 case 'side':
@@ -829,7 +852,7 @@ HTML = """
                     camera.position.set(
                         center.x + distance * 0.6,
                         center.y + distance * 0.6,
-                        center.z + distance * 0.6
+                        center.z - distance * 0.6
                     );
                     camera.up.set(0, 1, 0);
                     break;
@@ -838,7 +861,8 @@ HTML = """
         };
 
         window.resetCamera = function() {
-            camera.position.set(5, 5, 5);
+            // Y-up; -Z so the default view faces the subject's front (see setView).
+            camera.position.set(5, 5, -5);
             camera.up.set(0, 1, 0);
             controls.target.set(0, 0, 0);
             controls.update();
@@ -933,8 +957,167 @@ HTML = """
 </html>
 """
 
+SEQ_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PLY Sequence Viewer - {{ seq_name }}</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  #ui { position: absolute; top: 12px; left: 12px; z-index: 10;
+    background: rgba(20,22,28,0.88); color: #e8eaf0; padding: 14px 16px;
+    border-radius: 10px; width: 300px; backdrop-filter: blur(6px);
+    box-shadow: 0 6px 24px rgba(0,0,0,0.4); font-size: 13px; }
+  #ui h1 { font-size: 14px; margin: 0 0 4px; font-weight: 600; }
+  #ui .sub { color: #8a93a6; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  button { background: #3a6df0; color: #fff; border: 0; border-radius: 6px;
+    padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  button:disabled { background: #444a57; cursor: default; }
+  input[type=range] { flex: 1; }
+  #frameLabel { font-variant-numeric: tabular-nums; color: #cdd3df; min-width: 80px; text-align: right; }
+  #status { margin-top: 10px; color: #7f8aa0; min-height: 16px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="ui">
+  <h1>{{ seq_name }}</h1>
+  <div class="sub">{{ frame_count }} frames (served remotely)</div>
+  <div class="row">
+    <button id="playBtn">Play</button>
+    <span id="frameLabel">0 / 0</span>
+  </div>
+  <div class="row"><input id="frameSlider" type="range" min="0" max="0" value="0"></div>
+  <div class="row">
+    <label for="fps" style="margin:0;">FPS</label>
+    <input id="fps" type="number" min="1" max="120" value="24" style="width:64px;">
+  </div>
+  <div id="status">Loading frame 0...</div>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+
+const FRAME_COUNT = {{ frame_count }};
+const app = document.getElementById('app');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161c);
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.01, 1000);
+// The animated frames in this pipeline are Z-UP (the body's head-to-foot axis is Z,
+// not Y). Tell Three.js so OrbitControls orbits around the vertical body axis and the
+// figure stands up instead of lying down.
+camera.up.set(0, 0, 1);
+camera.position.set(0, -3, 1);    // look at the body from the front, slightly above
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+app.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.target.set(0, 0, 0.9);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.1));
+const dl = new THREE.DirectionalLight(0xffffff, 1.0); dl.position.set(2,-3,4); scene.add(dl);
+// Grid lies in the XY plane (Z-up ground), matching the data convention.
+const grid = new THREE.GridHelper(4, 16, 0x333842, 0x23262e);
+grid.rotation.x = Math.PI / 2;
+scene.add(grid);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const loader = new PLYLoader();
+const cache = new Map();            // idx -> geometry (bounded LRU)
+const MAX_CACHE = 60;
+let current = null, frameIndex = 0, playing = false, lastT = 0, framed = false, loading = false;
+
+const status = document.getElementById('status');
+const playBtn = document.getElementById('playBtn');
+const slider = document.getElementById('frameSlider');
+const label = document.getElementById('frameLabel');
+const fpsInput = document.getElementById('fps');
+slider.max = Math.max(0, FRAME_COUNT - 1);
+
+function buildObject(geo) {
+  const hasColor = !!geo.getAttribute('color');
+  if (geo.index && geo.index.count > 0) {
+    geo.computeVertexNormals();
+    return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: hasColor, color: hasColor ? 0xffffff : 0x9aa3b2,
+      roughness: 0.85, side: THREE.DoubleSide }));
+  }
+  return new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 0.006, vertexColors: hasColor, color: hasColor ? 0xffffff : 0x9aa3b2 }));
+}
+function frameCamera(geo) {
+  geo.computeBoundingSphere(); const s = geo.boundingSphere; if (!s) return;
+  controls.target.copy(s.center);
+  const d = (s.radius * 2.6) || 3;
+  // Z-up data: view from -Y (in front), keep camera up = +Z.
+  camera.up.set(0, 0, 1);
+  camera.position.set(s.center.x, s.center.y - d, s.center.z + s.radius*0.3);
+  camera.near = Math.max(0.001, s.radius/100); camera.far = s.radius*100;
+  camera.updateProjectionMatrix(); controls.update();
+}
+async function fetchGeo(idx) {
+  if (cache.has(idx)) return cache.get(idx);
+  const buf = await (await fetch('/api/seq/' + idx)).arrayBuffer();
+  const geo = loader.parse(buf);
+  cache.set(idx, geo);
+  if (cache.size > MAX_CACHE) { const k = cache.keys().next().value; cache.delete(k); }
+  return geo;
+}
+async function show(idx) {
+  if (FRAME_COUNT === 0 || loading) return;
+  loading = true;
+  frameIndex = (idx + FRAME_COUNT) % FRAME_COUNT;
+  try {
+    const geo = await fetchGeo(frameIndex);
+    if (current) scene.remove(current);
+    current = buildObject(geo); scene.add(current);
+    if (!framed) { frameCamera(geo); framed = true; }
+    slider.value = frameIndex;
+    label.textContent = (frameIndex+1) + ' / ' + FRAME_COUNT;
+    status.textContent = '';
+  } catch (e) { status.textContent = 'Error loading frame ' + frameIndex + ': ' + e; }
+  loading = false;
+}
+playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; };
+slider.oninput = () => { playing = false; playBtn.textContent = 'Play'; show(parseInt(slider.value,10)); };
+
+function tick(t) {
+  requestAnimationFrame(tick);
+  if (playing && !loading && FRAME_COUNT > 1) {
+    const fps = Math.min(120, Math.max(1, parseInt(fpsInput.value,10) || 24));
+    if (t - lastT >= 1000/fps) { lastT = t; show(frameIndex + 1); }
+  }
+  controls.update(); renderer.render(scene, camera);
+}
+requestAnimationFrame(tick);
+show(0);
+</script>
+</body>
+</html>"""
+
+
 @app.route('/')
 def index():
+    if SEQUENCE_DIR is not None:
+        frames = discover_sequence(SEQUENCE_DIR)
+        return render_template_string(
+            SEQ_HTML, frame_count=len(frames), seq_name=Path(SEQUENCE_DIR).name)
     files = discover_files()
     return render_template_string(HTML, files_json=json.dumps(files), file_count=len(files))
 
@@ -945,38 +1128,64 @@ def serve_ply(filename):
         return "Not found", 404
     return send_file(str(filepath), mimetype='application/octet-stream')
 
+@app.route('/api/seq/info')
+def seq_info():
+    """Frame count for the served sequence."""
+    frames = discover_sequence(SEQUENCE_DIR) if SEQUENCE_DIR is not None else []
+    return jsonify({'count': len(frames), 'name': Path(SEQUENCE_DIR).name if SEQUENCE_DIR else ''})
+
+@app.route('/api/seq/<int:idx>')
+def seq_frame(idx):
+    """Serve frame N (0-based) of the sequence by index."""
+    if SEQUENCE_DIR is None:
+        return "No sequence served", 404
+    frames = discover_sequence(SEQUENCE_DIR)
+    if idx < 0 or idx >= len(frames):
+        return "Frame out of range", 404
+    fp = Path(SEQUENCE_DIR) / frames[idx]
+    if not fp.exists():
+        return "Not found", 404
+    return send_file(str(fp), mimetype='application/octet-stream')
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="COLMAP unified PLY viewer (sparse + dense)")
     parser.add_argument(
         '--workspace', '-w', type=Path, default=COLMAP_WORKSPACE,
         help="COLMAP workspace directory to serve (default: $COLMAP_WORKSPACE or ./colmap_workspace)",
     )
+    parser.add_argument(
+        '--sequence', '-s', type=Path, default=None,
+        help="Serve an animated PLY frame sequence (frame_*.ply) from this directory, "
+             "with browser playback. Use this for remote data a local file-picker can't reach.",
+    )
     parser.add_argument('--port', type=int, default=5007, help="Port to serve on")
     parser.add_argument('--host', default='0.0.0.0', help="Host to bind")
     args = parser.parse_args()
     COLMAP_WORKSPACE = args.workspace
 
-    files = discover_files()
-
-    print("=" * 65)
-    print("🔬 COLMAP Unified Viewer - Sparse & Dense")
-    print("=" * 65)
-    print(f"📁 Workspace: {COLMAP_WORKSPACE}")
-    print(f"📄 Discovered {len(files)} file(s):")
-    print()
-    for f in files:
-        icon = '▲' if f['type'] == 'mesh' else '●'
-        print(f"   {icon} {f['name']:<30} {f['type']:<6} {f['vertices']:>10,} verts  {f['size_mb']:>6.1f} MB")
-    print()
-    print(f"🌐 Server: http://localhost:{args.port}")
-    print()
-    print("Features:")
-    print("  • Auto-detects point clouds vs meshes (checks for faces)")
-    print("  • Renders meshes as solid surfaces, points as point clouds")
-    print("  • Mesh: solid/wireframe/opacity controls")
-    print("  • Points: adjustable point size")
-    print("  • View presets, grid, axes, bounding box")
-    print("  • Toggle file visibility by re-clicking")
-    print("=" * 65)
+    if args.sequence is not None:
+        SEQUENCE_DIR = args.sequence
+        frames = discover_sequence(SEQUENCE_DIR)
+        print("=" * 65)
+        print("🎞️  PLY Sequence Viewer (remote playback)")
+        print("=" * 65)
+        print(f"📁 Sequence: {SEQUENCE_DIR}")
+        print(f"🎬 Discovered {len(frames)} frame(s)")
+        print(f"🌐 Server: http://localhost:{args.port}")
+        print("=" * 65)
+    else:
+        files = discover_files()
+        print("=" * 65)
+        print("🔬 COLMAP Unified Viewer - Sparse & Dense")
+        print("=" * 65)
+        print(f"📁 Workspace: {COLMAP_WORKSPACE}")
+        print(f"📄 Discovered {len(files)} file(s):")
+        print()
+        for f in files:
+            icon = '▲' if f['type'] == 'mesh' else '●'
+            print(f"   {icon} {f['name']:<30} {f['type']:<6} {f['vertices']:>10,} verts  {f['size_mb']:>6.1f} MB")
+        print()
+        print(f"🌐 Server: http://localhost:{args.port}")
+        print("=" * 65)
 
     app.run(host=args.host, port=args.port, debug=False)
