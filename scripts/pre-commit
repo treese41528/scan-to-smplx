@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+#
+# Pre-commit guard: block accidentally committing large files or known heavy
+# binary asset types (model weights, video, meshes, archives). This repo is meant
+# to contain CODE only -- data, models, and captures live elsewhere.
+#
+# Install it with:  bash scripts/install-hooks.sh
+#
+set -euo pipefail
+
+# Max allowed size for any single staged file (bytes). 5 MB.
+MAX_BYTES=$((5 * 1024 * 1024))
+
+# Extensions that should never be committed regardless of size.
+BLOCKED_REGEX='\.(pt|pth|ckpt|onnx|npz|pkl|ply|obj|fbx|glb|gltf|mov|mp4|mkv|avi|zip|tar|tar\.gz|7z)$'
+
+fail=0
+
+# Only inspect files that are staged for this commit (added/copied/modified).
+while IFS= read -r -d '' file; do
+    [ -f "$file" ] || continue
+
+    # 1. Blocked extension check
+    if printf '%s' "$file" | grep -qiE "$BLOCKED_REGEX"; then
+        echo "BLOCKED: '$file' has a disallowed binary/asset extension." >&2
+        echo "         Models, weights, meshes, video, and archives must not be committed." >&2
+        fail=1
+        continue
+    fi
+
+    # 2. Size check
+    size=$(wc -c < "$file")
+    if [ "$size" -gt "$MAX_BYTES" ]; then
+        mb=$(awk "BEGIN{printf \"%.1f\", $size/1024/1024}")
+        echo "BLOCKED: '$file' is ${mb} MB (limit $(($MAX_BYTES/1024/1024)) MB)." >&2
+        fail=1
+    fi
+done < <(git diff --cached --name-only --diff-filter=ACM -z)
+
+if [ "$fail" -ne 0 ]; then
+    echo "" >&2
+    echo "Commit aborted by scripts/pre-commit. Keep large/binary assets out of git" >&2
+    echo "(see .gitignore). Override only if you are certain: git commit --no-verify" >&2
+    exit 1
+fi
+
+exit 0

@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PLY Sequence Viewer</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  #ui {
+    position: absolute; top: 12px; left: 12px; z-index: 10;
+    background: rgba(20,22,28,0.86); color: #e8eaf0; padding: 14px 16px;
+    border-radius: 10px; width: 280px; backdrop-filter: blur(6px);
+    box-shadow: 0 6px 24px rgba(0,0,0,0.4); font-size: 13px;
+  }
+  #ui h1 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+  #ui label { display: block; margin: 10px 0 4px; color: #9aa3b2; }
+  #ui input[type=file] { width: 100%; font-size: 12px; }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  button {
+    background: #3a6df0; color: #fff; border: 0; border-radius: 6px;
+    padding: 6px 12px; font-size: 13px; cursor: pointer;
+  }
+  button:disabled { background: #444a57; cursor: default; }
+  input[type=range] { flex: 1; }
+  #status { margin-top: 10px; color: #7f8aa0; min-height: 16px; }
+  #frameLabel { font-variant-numeric: tabular-nums; color: #cdd3df; min-width: 64px; text-align: right; }
+  .controls.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="ui">
+  <h1>PLY Sequence Viewer</h1>
+
+  <label for="fileInput">Load a .ply, or many frame_*.ply</label>
+  <input id="fileInput" type="file" accept=".ply" multiple>
+
+  <div class="controls hidden" id="controls">
+    <div class="row">
+      <button id="playBtn">Play</button>
+      <span id="frameLabel">0 / 0</span>
+    </div>
+    <div class="row">
+      <input id="frameSlider" type="range" min="0" max="0" value="0">
+    </div>
+    <div class="row">
+      <label for="fpsInput" style="margin:0;">FPS</label>
+      <input id="fpsInput" type="number" min="1" max="120" value="24" style="width:64px;">
+    </div>
+  </div>
+
+  <div id="status">Drop in a PLY file to begin.</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+
+// --- Scene setup ----------------------------------------------------------
+const app = document.getElementById('app');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14161c);
+
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 1000);
+camera.position.set(0, 1.2, 3);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+app.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 1, 0);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.1));
+const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+dir.position.set(2, 4, 3);
+scene.add(dir);
+scene.add(new THREE.GridHelper(4, 16, 0x333842, 0x23262e));
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// --- State ----------------------------------------------------------------
+const loader = new PLYLoader();
+let geometries = [];     // one BufferGeometry per frame
+let current = null;      // THREE.Object3D currently in the scene
+let frameIndex = 0;
+let playing = false;
+let lastTime = 0;
+let framedOnce = false;
+
+const status = document.getElementById('status');
+const controlsEl = document.getElementById('controls');
+const playBtn = document.getElementById('playBtn');
+const slider = document.getElementById('frameSlider');
+const frameLabel = document.getElementById('frameLabel');
+const fpsInput = document.getElementById('fpsInput');
+
+function disposeCurrent() {
+  if (current) {
+    scene.remove(current);
+    if (current.material) current.material.dispose();
+    current = null;
+  }
+}
+
+function buildObject(geo) {
+  // Render as a mesh if faces exist, else as a point cloud.
+  const hasColor = !!geo.getAttribute('color');
+  if (geo.index && geo.index.count > 0) {
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: hasColor, color: hasColor ? 0xffffff : 0x9aa3b2,
+      roughness: 0.85, metalness: 0.0, side: THREE.DoubleSide,
+    });
+    return new THREE.Mesh(geo, mat);
+  }
+  const mat = new THREE.PointsMaterial({
+    size: 0.006, vertexColors: hasColor, color: hasColor ? 0xffffff : 0x9aa3b2,
+  });
+  return new THREE.Points(geo, mat);
+}
+
+function frameCamera(geo) {
+  geo.computeBoundingSphere();
+  const s = geo.boundingSphere;
+  if (!s) return;
+  controls.target.copy(s.center);
+  const d = s.radius * 2.6 || 3;
+  camera.position.set(s.center.x, s.center.y + s.radius * 0.3, s.center.z + d);
+  camera.near = Math.max(0.001, s.radius / 100);
+  camera.far = s.radius * 100;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function showFrame(i) {
+  if (!geometries.length) return;
+  frameIndex = (i + geometries.length) % geometries.length;
+  disposeCurrent();
+  const geo = geometries[frameIndex];
+  current = buildObject(geo);
+  scene.add(current);
+  if (!framedOnce) { frameCamera(geo); framedOnce = true; }
+  slider.value = frameIndex;
+  frameLabel.textContent = `${frameIndex + 1} / ${geometries.length}`;
+}
+
+// --- Loading --------------------------------------------------------------
+function naturalSort(a, b) {
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => { try { resolve(loader.parse(r.result)); } catch (e) { reject(e); } };
+    r.onerror = reject;
+    r.readAsArrayBuffer(file);
+  });
+}
+
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files).filter(f => f.name.toLowerCase().endsWith('.ply'));
+  if (!files.length) return;
+  files.sort(naturalSort);
+
+  status.textContent = `Loading ${files.length} file(s)...`;
+  playing = false; playBtn.textContent = 'Play';
+  geometries = []; framedOnce = false;
+
+  for (const f of files) {
+    try { geometries.push(await readFile(f)); }
+    catch (err) { console.error('Failed to parse', f.name, err); }
+  }
+
+  if (!geometries.length) { status.textContent = 'No PLY files could be parsed.'; return; }
+
+  slider.max = geometries.length - 1;
+  slider.value = 0;
+  showFrame(0);
+
+  const isSeq = geometries.length > 1;
+  controlsEl.classList.toggle('hidden', !isSeq);
+  status.textContent = isSeq
+    ? `Loaded ${geometries.length} frames.`
+    : `Loaded 1 mesh (${geometries[0].getAttribute('position').count.toLocaleString()} verts).`;
+});
+
+// --- Playback -------------------------------------------------------------
+playBtn.addEventListener('click', () => {
+  playing = !playing;
+  playBtn.textContent = playing ? 'Pause' : 'Play';
+});
+slider.addEventListener('input', () => {
+  playing = false; playBtn.textContent = 'Play';
+  showFrame(parseInt(slider.value, 10));
+});
+
+function animate(t) {
+  requestAnimationFrame(animate);
+  if (playing && geometries.length > 1) {
+    const fps = Math.min(120, Math.max(1, parseInt(fpsInput.value, 10) || 24));
+    if (t - lastTime >= 1000 / fps) { lastTime = t; showFrame(frameIndex + 1); }
+  }
+  controls.update();
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>

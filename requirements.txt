@@ -1,0 +1,24 @@
+# Core dependencies for the released stages.
+numpy>=1.20
+scipy>=1.7
+trimesh>=3.10
+tqdm>=4.60
+opencv-python-headless>=4.5
+pillow>=8.0
+pyyaml>=5.4
+open3d>=0.15
+
+# --- Optional, by feature (see pyproject.toml extras) ---
+# Browser PLY viewer:
+#   flask>=2.0
+# Minimal SMPL-X fitting reference (examples/fit_smplx_basic.py):
+#   smplx>=0.1.28
+#   torch>=1.10
+#   (SMPL-X body model files are licensed separately -- see CREDITS.md)
+# Subject masking with SAM 3 (Meta AI) -- installed from source, NOT pip:
+#   git clone https://github.com/facebookresearch/sam3 && cd sam3 && pip install -e .
+#   (checkpoints gated on Hugging Face -- see CREDITS.md)
+
+# External tools (install separately, not via pip):
+#   COLMAP   -- https://colmap.github.io/   (must be on PATH)
+#   FFmpeg   -- https://ffmpeg.org/         (for video frame extraction)

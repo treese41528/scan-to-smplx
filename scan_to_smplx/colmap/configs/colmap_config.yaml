@@ -1,0 +1,207 @@
+# COLMAP Reconstruction Configuration
+# ====================================
+# Use with: python run_colmap_reconstruction.py --config colmap_config.yaml
+
+# ============================================================================
+# PATHS
+# ============================================================================
+workspace: "data/my_project/colmap_workspace"
+images_dir: "data/my_project/frames"
+masks_dir: "data/my_project/masks"
+camera_init: "data/my_project/colmap_workspace/cameras.txt"
+
+# ============================================================================
+# CAMERA MODEL
+# ============================================================================
+# | Model          | Params | Use Case                                      |
+# |----------------|--------|-----------------------------------------------|
+# | SIMPLE_PINHOLE |   3    | Perfect lens, no distortion (rare)            |
+# | SIMPLE_RADIAL  |   4    | Phone video (pre-corrected), stable choice    |
+# | RADIAL         |   5    | Wide-angle with mild barrel distortion        |
+# | OPENCV         |   8    | Raw footage, GoPro, DSLR, full distortion     |
+# |----------------|--------|-----------------------------------------------|
+# Rule: Match your cameras.txt! Fewer params = more stable with many images.
+# iPhone video is pre-corrected → SIMPLE_RADIAL usually best.
+camera_model: "SIMPLE_PINHOLE"
+single_camera: true  # true for video (all frames = same camera)
+
+# ============================================================================
+# QUALITY PRESET
+# ============================================================================
+# | Preset  | Features | Overlap | PatchMatch Iter | Poisson | Time Est     |
+# |---------|----------|---------|-----------------|---------|--------------|
+# | low     |   4096   |   10    |       3         |    9    | ~10 min      |
+# | medium  |   8192   |   15    |       5         |   10    | ~30 min      |
+# | high    |   8192   |   15    |       5         |   11    | ~1-2 hours   |
+# | extreme |  16384   |   20    |       7         |   12    | ~3-6 hours   |
+# |---------|----------|---------|-----------------|---------|--------------|
+# Start with "high". Use "extreme" for final production quality.
+quality_preset: "high"
+
+# ============================================================================
+# FEATURE EXTRACTION (SIFT)
+# ============================================================================
+# | Setting        | Low    | Default | High   | Effect                      |
+# |----------------|--------|---------|--------|-----------------------------|
+# | max_features   | 4096   | 8192    | 16384  | More = denser, slower       |
+# | first_octave   | 0      | -1      | -1     | -1 enables upsampling       |
+# | peak_threshold | 0.01   | 0.0067  | 0.004  | Lower = more features       |
+# | edge_threshold | 10     | 10      | 15     | Higher = more edge features |
+# |----------------|--------|---------|--------|-----------------------------|
+# Target: 2000-8000 features/image. <500 = poor texture, >10000 = overkill.
+#
+# DSP-SIFT (Domain Size Pooling SIFT):
+# | Setting              | Effect                                         |
+# |----------------------|------------------------------------------------|
+# | estimate_affine_shape| Compute affine shape of features (required)    |
+# | domain_size_pooling  | Pool descriptors over multiple scales          |
+# |----------------------|------------------------------------------------|
+# Enable BOTH for more discriminative features and more matches (COLMAP FAQ).
+# Note: Increases extraction time by ~2-3x but improves matching quality.
+max_features: 8192
+first_octave: -1
+num_octaves: 4
+octave_resolution: 3
+peak_threshold: 0.0066667
+edge_threshold: 10.0
+# DSP-SIFT: More matches, better for video/similar images (COLMAP FAQ)
+estimate_affine_shape: true
+domain_size_pooling: true
+
+# ============================================================================
+# FEATURE MATCHING
+# ============================================================================
+# | Type        | Use Case                        | Speed   | Completeness |
+# |-------------|---------------------------------|---------|--------------|
+# | sequential  | Video, ordered images           | Fast    | Good         |
+# | exhaustive  | Unordered photos, small sets    | Slow    | Best         |
+# | vocab_tree  | Large unordered sets (1000+)    | Medium  | Good         |
+# |-------------|---------------------------------|---------|--------------|
+#
+# Sequential Overlap Guide:
+# | Overlap | Frame Gap Coverage | Use Case                          |
+# |---------|--------------------|------------------------------------|
+# |   5     | ±5 frames          | Fast movement, high fps            |
+# |  10     | ±10 frames         | Normal video                       |
+# |  15     | ±15 frames (0.5s)  | Slow movement, recommended         |
+# |  20     | ±20 frames         | Very slow, ensure loop closure     |
+# |---------|--------------------|------------------------------------|
+# quadratic_overlap: Also matches frames further apart (1,2,4,8,16...)
+# guided_matching: Uses geometric verification - enable with camera init!
+matching_type: "sequential"
+sequential_overlap: 15
+sequential_quadratic_overlap: true
+exhaustive_block_size: 50
+guided_matching: true
+
+# ============================================================================
+# SPARSE RECONSTRUCTION (MAPPER)
+# ============================================================================
+# | Setting                  | Conservative | Default | Aggressive | Notes                |
+# |--------------------------|--------------|---------|------------|----------------------|
+# | ba_global_max_iterations |     30       |   50    |    100     | More = refined poses |
+# | min_num_matches          |     30       |   15    |    10      | Lower = more pairs   |
+# | init_min_num_inliers     |    200       |  100    |    50      | Init pair threshold  |
+# | abs_pose_min_inliers     |     50       |   30    |    15      | New image threshold  |
+# | filter_max_reproj_error  |    2.0       |   4.0   |    6.0     | Pixels, lower=strict |
+# | filter_min_tri_angle     |    2.0       |   1.5   |    1.0     | Degrees, higher=safe |
+# |--------------------------|--------------|---------|------------|----------------------|
+# With good camera init: use tighter reproj_error (2.0), more BA iterations (100).
+# Quality check: Aim for 70-95% images registered. <50% = problem.
+mapper_ba_global_max_num_iterations: 100
+mapper_ba_global_max_refinements: 5
+mapper_min_num_matches: 15
+mapper_init_min_num_inliers: 100
+mapper_abs_pose_min_num_inliers: 30
+mapper_filter_max_reproj_error: 2.0
+mapper_filter_min_tri_angle: 1.5
+
+# ============================================================================
+# DENSE RECONSTRUCTION (PATCH MATCH STEREO)
+# ============================================================================
+# | Setting        | Fast | Default | Quality | Notes                        |
+# |----------------|------|---------|---------|------------------------------|
+# | window_radius  |  3   |    5    |    7    | Patch = (2r+1)², larger=slow |
+# | num_samples    | 10   |   15    |   20    | Random samples per pixel     |
+# | num_iterations |  3   |    5    |    7    | PatchMatch iterations        |
+# |----------------|------|---------|---------|------------------------------|
+# geom_consistency: Cross-check depth between views. Always enable.
+# GPU memory: ~4GB for 1080p, ~8GB for 4K. Reduce window_radius if OOM.
+#
+# Weakly Textured Surfaces (skin, smooth areas) - COLMAP FAQ:
+# | Setting          | Default | Weak Texture | Effect                      |
+# |------------------|---------|--------------|------------------------------|
+# | filter_min_ncc   |   0.1   |   0.05       | Lower = more permissive      |
+# | window_radius    |    5    |     7        | Larger = better coverage     |
+# | max_image_size   |   -1    |    -1        | Higher res = more detail     |
+# |------------------|---------|--------------|------------------------------|
+# For human body reconstruction, try filter_min_ncc=0.05-0.1 and window_radius=5-7.
+run_dense: true
+patch_match_window_radius: 5
+patch_match_num_samples: 15
+patch_match_num_iterations: 5
+patch_match_geom_consistency: true
+# For weakly textured surfaces (skin): lower = more permissive (COLMAP FAQ)
+patch_match_filter_min_ncc: 0.1
+# -1 = use full resolution. Set lower (e.g., 2000) to reduce GPU memory
+patch_match_max_image_size: -1
+
+# ============================================================================
+# STEREO FUSION
+# ============================================================================
+# | Setting           | Loose | Default | Tight  | Notes                     |
+# |-------------------|-------|---------|--------|---------------------------|
+# | min_num_pixels    |   2   |    3    |    5   | Min views per 3D point    |
+# | max_reproj_error  |  3.0  |   2.0   |   1.0  | Pixels, lower=cleaner     |
+# | max_depth_error   | 0.02  |  0.01   | 0.005  | Relative depth tolerance  |
+# | max_normal_error  |  15   |   10    |    5   | Degrees, normal agreement |
+# |-------------------|-------|---------|--------|---------------------------|
+# With good camera init: can use tighter settings (1.5 reproj, 0.01 depth).
+# Too tight = holes in reconstruction. Too loose = noisy surface.
+fusion_min_num_pixels: 5
+fusion_max_reproj_error: 1.0
+fusion_max_depth_error: 0.01
+fusion_max_normal_error: 10.0
+
+# ============================================================================
+# POISSON MESHING
+# ============================================================================
+# | Depth | Vertices  | Faces   | Detail     | Time    | Use Case              |
+# |-------|-----------|---------|------------|---------|------------------------|
+# |   8   |    ~2K    |   ~4K   | Very coarse| <1 min  | Quick preview          |
+# |   9   |    ~8K    |  ~16K   | Coarse     | ~1 min  | Fast iteration         |
+# |  10   |   ~42K    |  ~80K   | Medium     | ~2 min  | Web/mobile             |
+# |  11   |  ~250K    | ~500K   | Good       | ~5 min  | Standard quality       |
+# |  12   |   ~1.4M   |  ~2.8M  | High       | ~15 min | Production             |
+# |  13   |   ~5M+    | ~10M+   | Extreme    | ~1 hr   | Research/archival      |
+# |-------|-----------|---------|------------|---------|------------------------|
+# trim: Removes low-confidence regions. 0=keep all, 7=balanced, 10=aggressive.
+# For human body: depth 11-12, trim 7-8 works well.
+run_meshing: true
+poisson_depth: 11
+poisson_trim: 7.0
+
+# ============================================================================
+# OUTPUT
+# ============================================================================
+verbose: true
+
+# ============================================================================
+# QUICK REFERENCE: EXPECTED QUALITY METRICS
+# ============================================================================
+# | Metric                | Poor     | OK       | Good     | Excellent |
+# |-----------------------|----------|----------|----------|-----------|
+# | Features/image        | <500     | 500-2000 | 2000-5000| 5000+     |
+# | Matches/pair          | <50      | 50-150   | 150-500  | 500+      |
+# | Images registered     | <50%     | 50-70%   | 70-90%   | 90%+      |
+# | Mean reproj error     | >2.0 px  | 1.0-2.0  | 0.5-1.0  | <0.5 px   |
+# | 3D points (sparse)    | <10K     | 10-50K   | 50-200K  | 200K+     |
+# | Dense points          | <500K    | 500K-2M  | 2-10M    | 10M+      |
+# |-----------------------|----------|----------|----------|-----------|
+#
+# TROUBLESHOOTING:
+# - Low features: Better lighting, more texture, lower peak_threshold
+# - Low matches: Increase overlap, try exhaustive matching
+# - Low registration: Check for blur, increase min_num_matches tolerance
+# - Holes in mesh: Lower fusion thresholds, increase poisson trim
+# - Noisy mesh: Tighten fusion thresholds, increase min_num_pixels

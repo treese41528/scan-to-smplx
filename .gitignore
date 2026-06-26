@@ -1,0 +1,60 @@
+# --- Data, models, and heavy assets (never committed) ---
+data/
+results/
+outputs/
+*_output/
+models/
+
+# SMPL / SMPL-X body models are licensed separately -- do not commit them.
+*.npz
+*.pkl
+
+# Model weights / checkpoints
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Reconstruction artifacts / meshes / media
+*.ply
+*.obj
+*.fbx
+*.glb
+*.gltf
+*.mov
+*.mp4
+*.mkv
+*.avi
+*.png
+*.jpg
+*.jpeg
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.so
+
+# --- Environments ---
+.venv/
+venv/
+env/
+*_env/
+.env
+.env.*
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# --- Logs ---
+*.log
